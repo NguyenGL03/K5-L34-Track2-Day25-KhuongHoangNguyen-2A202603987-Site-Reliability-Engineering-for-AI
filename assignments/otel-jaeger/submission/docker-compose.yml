@@ -1,0 +1,65 @@
+name: day25-otel-jaeger
+
+x-otel-env: &otel-env
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  OTEL_TRACES_SAMPLER: parentbased_traceidratio
+  OTEL_TRACES_SAMPLER_ARG: "1.0"
+  OTEL_BSP_SCHEDULE_DELAY: "500"
+
+services:
+  agent:
+    build: .
+    image: day25-otel-jaeger-agent:1.0.0
+    pull_policy: build
+    command: [uvicorn, "agent:app", --host, 0.0.0.0, --port, "8000", --no-access-log]
+    environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: ai-agent-service
+      WEATHER_URL: http://tool:8001/weather
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      tool:
+        condition: service_healthy
+      otel-collector:
+        condition: service_started
+
+  tool:
+    build: .
+    image: day25-otel-jaeger-tool:1.0.0
+    pull_policy: build
+    command: [uvicorn, "weather:app", --host, 0.0.0.0, --port, "8001", --no-access-log]
+    environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: weather-tool-service
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8001/health', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      - otel-collector
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.132.0
+    command: [--config=/etc/otelcol-contrib/config.yaml]
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    depends_on:
+      - jaeger
+
+  prometheus:
+    image: prom/prometheus:v3.5.1
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  jaeger:
+    image: jaegertracing/jaeger:2.11.0
+    command: [--config=/etc/jaeger/config.yaml]
+    volumes:
+      - ./jaeger.yaml:/etc/jaeger/config.yaml:ro
+    ports:
+      - "127.0.0.1:16686:16686"
